@@ -1,0 +1,14 @@
+/Debug/
+/Release/
+/.metadata/
+*.o
+*.d
+*.elf
+*.hex
+*.bin
+*.map
+*.su
+*.cyclo
+__pycache__/
+.DS_Store
+Thumbs.db
