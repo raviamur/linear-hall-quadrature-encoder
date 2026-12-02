@@ -1,4 +1,4 @@
-/* Linear Hall encoder F103 v0.3 - median filter and fault history diagnostics. */
+/* Linear Hall encoder F103 v0.5 - experimental Axis 0 angular LUT. */
 #include "hall_encoder.h"
 #include "main.h"
 #include "adc.h"
@@ -10,6 +10,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include "fast_atan2.h"
+#include "axis0_angle_lut.h"
 #if defined(__GNUC__) && !defined(__clang__)
 #pragma GCC optimize ("O2")
 #endif
@@ -31,6 +32,8 @@ static Calibration cal;
 static volatile Mode mode = IDLE;
 /* Main-loop diagnostic flag; independent of encoder operating mode. */
 static uint8_t wave_enabled;
+/* Default OFF on every boot; toggle only in IDLE using l. */
+static volatile uint8_t lut_enabled;
 static uint16_t dma[6] __attribute__((aligned(4)));
 static volatile uint16_t raw[3], lo[3], hi[3];
 static volatile int32_t count;
@@ -162,9 +165,16 @@ static void acquire(const uint16_t *v) {
         float h2=(filtered[1]-cal.offset[1])*cal.gain[1];
         float h3=(filtered[2]-cal.offset[2])*cal.gain[2];
        // float a=atan2f((h2-h3)*0.577350269f,(2*h1-h2-h3)*0.333333333f);
+        if(lut_enabled) {
+            /* Use the exact normalization employed to derive the LUT. */
+            h1=(filtered[0]-2103.5f)*(2.0f/3983.0f);
+            h2=(filtered[1]-2111.5f)*(2.0f/3967.0f);
+            h3=(filtered[2]-2111.5f)*(2.0f/3967.0f);
+        }
         float beta=(h2-h3)*0.577350269f;
         float alpha=(2*h1-h2-h3)*0.333333333f;
         float a=fast_atan2f(beta,alpha);
+        if(lut_enabled) a=axis0_correct_angle(a);
         if(!initialized){angle=a;initialized=1;goto done;}
         float prev=angle;
         float d=a-angle; angle=a;
@@ -233,7 +243,7 @@ void Encoder_Init(void) {
     if(HAL_ADCEx_Calibration_Start(&hadc1)!=HAL_OK)Error_Handler();
     if(HAL_UART_Receive_IT(&huart1,&rx,1)!=HAL_OK)Error_Handler();
     start_adc();
-    send("\r\nLinear Hall F103 v0.4 median + live monitor | p,c,g,t,s,r,w,x,f\r\n");
+    send("\r\nLinear Hall F103 v0.5 Axis0 LUT (OFF at boot) | p,c,g,t,s,r,w,x,f,l\r\n");
     if(BOOT_QUAD_TEST){mode=TEST;send("BOOT quadrature test: 1000 counts/s\r\n");}
     else if(load()){send("Stored calibration loaded\r\n");run();}
     else begin_cal();
@@ -256,7 +266,11 @@ void Encoder_Poll(void) {
         send("WAVE_START\r\nms,U,V,W,U_filtered,V_filtered,W_filtered\r\n");
     }
     if(c=='x'){wave_enabled=0;send("WAVE_END\r\n");}
-    if(c=='c')begin_cal();
+    if(c=='l') {
+        if(mode!=IDLE) send("Stop ODrive axis, then s before LUT toggle\r\n");
+        else {lut_enabled=!lut_enabled;send(lut_enabled?"Axis0 LUT ON; r to run; recalibrate ODrive offset\r\n":"Axis0 LUT OFF; r to run; recalibrate ODrive offset\r\n");}
+    }
+    if(c=='c'){lut_enabled=0;begin_cal();}
     if(c=='r'){mode=IDLE;if(load())run();else begin_cal();}
     if(c=='g' && mode==CAL){
         p=lock();uint16_t l[3],h[3];int ok=1;
@@ -278,6 +292,7 @@ void Encoder_Poll(void) {
         snprintf(b,sizeof b,"Mode:%u Count:%ld Angle_mrad:%ld Hall:%u %u %u Samples:%lu Max_us:%lu Faults:%lu\r\n",(unsigned)md,(long)n,(long)a,x,y,z,(unsigned long)k,(unsigned long)((m+71)/72),(unsigned long)f);send(b);
         snprintf(b, sizeof b, "Fault reason: %lu\r\n", (unsigned long)fault_reason);
         send(b);
+        send(lut_enabled?"Axis0 LUT: ON\r\n":"Axis0 LUT: OFF\r\n");
     }
 
     if(c=='f') {
